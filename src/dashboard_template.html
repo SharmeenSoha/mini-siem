@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mini-siem · Security dashboard</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --page: #f9f9f9; --surface-1: #ffffff;
+    --text-primary: #191919; --text-secondary: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+    --series-1: #257de0; --series-2: #f47230;
+    --critical: #dc3c3d; --serious: #f18a59; --warning: #fbb315; --neutral: #9c9c9c;
+    --good-text: #006c10; --wash: rgba(37,125,224,0.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --page: #0b0b0b; --surface-1: #191919;
+      --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+      --series-1: #338ced; --series-2: #e76624; --neutral: #6e6e6e;
+      --good-text: #53c556; --wash: rgba(51,140,237,0.14);
+    }
+  }
+  :root[data-theme="dark"] .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --series-1: #338ced; --series-2: #e76624; --neutral: #6e6e6e;
+    --good-text: #53c556; --wash: rgba(51,140,237,0.14);
+  }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .viz-root {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--page); color: var(--text-primary);
+    min-height: 100vh; padding: 32px 24px 48px;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
+  h1 { font-size: 24px; margin: 0 0 4px; font-weight: 650; }
+  h2 { font-size: 15px; margin: 0 0 2px; font-weight: 600; }
+  .sub { color: var(--text-secondary); font-size: 13px; margin: 0; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+  .grid { display: grid; gap: 16px; }
+  .tiles { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin-bottom: 16px; }
+  .two { grid-template-columns: 3fr 2fr; margin-bottom: 16px; }
+  @media (max-width: 860px) { .two { grid-template-columns: 1fr; } }
+
+  .tile .k { font-size: 13px; color: var(--text-secondary); display: flex; align-items: center; gap: 6px; }
+  .tile .v { font-size: 32px; font-weight: 650; margin-top: 6px; line-height: 1.1; }
+  .tile .n { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
+  .tile .good { color: var(--good-text); }
+
+  .sev { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; text-transform: capitalize; white-space: nowrap; }
+  .sev i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
+  .sev.critical i { background: var(--critical); }
+  .sev.high i { background: var(--serious); transform: rotate(45deg) scale(.85); }
+  .sev.medium i { background: var(--warning); border-radius: 50%; }
+  .sev.low i { background: transparent; border: 2px solid var(--neutral); border-radius: 50%; }
+
+  .chart { position: relative; margin-top: 16px; }
+  .chart svg { display: block; width: 100%; overflow: visible; }
+  .chart text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .chart .lab { fill: var(--text-primary); font-size: 12px; }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--text-secondary); margin-top: 10px; flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend b { width: 14px; height: 2px; border-radius: 1px; display: inline-block; }
+
+  .tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+         border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12);
+         opacity: 0; transition: opacity .08s; white-space: nowrap; z-index: 5; }
+  .tip .t { color: var(--text-secondary); margin-bottom: 4px; }
+  .tip .r { display: flex; align-items: center; gap: 8px; }
+  .tip .r strong { font-variant-numeric: tabular-nums; }
+  .tip .r em { font-style: normal; color: var(--text-secondary); }
+  .tip .r b { width: 12px; height: 2px; display: inline-block; }
+
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0 14px; }
+  .chip { font: inherit; font-size: 12px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary);
+          border-radius: 999px; padding: 5px 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  .chip[aria-pressed="true"] { background: var(--wash); border-color: var(--series-1); }
+  .chip:focus-visible, .bar-hit:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+  input[type=search] { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border);
+          background: var(--surface-1); color: var(--text-primary); min-width: 220px; margin-left: auto; }
+
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; font-weight: 600; color: var(--text-secondary); font-size: 12px; padding: 8px 10px; border-bottom: 1px solid var(--axis); white-space: nowrap; }
+  td { padding: 9px 10px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  td.att { min-width: 170px; }
+  td.mono { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td .muted { color: var(--text-secondary); font-size: 12px; }
+  tr:hover td { background: var(--wash); }
+  .count { font-size: 12px; color: var(--text-secondary); margin-top: 10px; }
+  .theme { font: inherit; font-size: 12px; }
+  footer { margin-top: 24px; font-size: 12px; color: var(--text-secondary); }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<div class="wrap">
+  <header>
+    <div>
+      <h1>mini-siem · Security dashboard</h1>
+      <p class="sub" id="window"></p>
+    </div>
+    <button class="chip theme" id="theme" type="button" aria-label="Toggle dark mode">Toggle theme</button>
+  </header>
+
+  <section class="grid tiles" id="tiles" aria-label="Summary"></section>
+
+  <section class="grid two">
+    <div class="card">
+      <h2>Attack activity per hour</h2>
+      <p class="sub">Spikes are attack bursts; the low, steady level is normal traffic</p>
+      <div class="chart" id="timeline"></div>
+      <div class="legend" id="timeline-legend"></div>
+    </div>
+    <div class="card">
+      <h2>Alerts by detection rule</h2>
+      <p class="sub">Number of alerts each rule raised</p>
+      <div class="chart" id="rules"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Alerts</h2>
+    <p class="sub">Most urgent first. Filter by severity or search any field.</p>
+    <div class="filters" id="filters" role="group" aria-label="Severity filter"></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Severity</th><th>Alert</th><th>Rule</th><th>ATT&amp;CK</th><th>Source IP</th><th>First seen</th><th>Events</th><th>Details</th></tr></thead>
+        <tbody id="alert-rows"></tbody>
+      </table>
+    </div>
+    <div class="count" id="alert-count"></div>
+  </section>
+
+  <footer>All data is synthetic: generated by <code>generate_logs.py</code>, using reserved documentation IP ranges.</footer>
+</div>
+</div>
+
+<script>
+const DATA = __DATA__;
+const SEV = ["critical", "high", "medium", "low"];
+const NS = "http://www.w3.org/2000/svg";
+const fmt = n => n.toLocaleString("en-US");
+
+function el(tag, attrs = {}, text) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function svgEl(tag, attrs = {}, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function sevBadge(s) {
+  const span = el("span", { class: `sev ${s}` });
+  span.append(el("i", { "aria-hidden": "true" }), document.createTextNode(s));
+  return span;
+}
+// Pick a clean tick step (1, 2 or 5 x a power of ten) so the axis reads 0, 50, 100...
+function niceScale(v, ticks = 4) {
+  if (v <= 0) return { max: ticks, step: 1 };
+  const raw = v / ticks, p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 5, 10].map(m => m * p).find(s => s >= raw);
+  return { max: Math.ceil(v / step) * step, step };
+}
+function tooltip(container) {
+  const t = el("div", { class: "tip", role: "status" });
+  container.append(t);
+  return {
+    show(title, rows, x, y) {
+      t.replaceChildren(el("div", { class: "t" }, title));
+      for (const r of rows) {
+        const row = el("div", { class: "r" });
+        if (r.color) { const k = el("b"); k.style.background = r.color; row.append(k); }
+        row.append(el("strong", {}, r.value), el("em", {}, r.label));
+        t.append(row);
+      }
+      t.style.opacity = 1;
+      const cw = container.clientWidth, tw = t.offsetWidth;
+      t.style.left = Math.min(Math.max(x + 12, 0), cw - tw) + "px";
+      t.style.top = Math.max(y - t.offsetHeight - 8, 0) + "px";
+    },
+    hide() { t.style.opacity = 0; },
+  };
+}
+const css = name => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(name).trim();
+
+// ---------- Header + tiles ----------
+document.getElementById("window").textContent =
+  `Logs from ${DATA.window[0]} to ${DATA.window[1]} · ${fmt(DATA.totals.auth_events + DATA.totals.web_events)} events analysed · generated ${DATA.generated}`;
+
+function renderTiles() {
+  const box = document.getElementById("tiles");
+  box.replaceChildren();
+  const ev = DATA.evaluation;
+  const total = SEV.reduce((s, k) => s + DATA.severity[k], 0);
+  const tiles = [
+    { k: "Alerts raised", v: fmt(total), n: `from ${DATA.totals.attackers} attacker IPs` },
+    ...SEV.map(s => ({ sev: s, v: fmt(DATA.severity[s]), n: s === "critical" ? "needs action now" : "" })),
+    { k: "Attacks detected", v: ev.attacks ? Math.round(100 * ev.caught / ev.attacks) + "%" : "–",
+      n: `${ev.caught} of ${ev.attacks} known attacks (recall)`, good: ev.caught === ev.attacks },
+    { k: "Alert precision", v: ev.alerts ? Math.round(100 * ev.true_alerts / ev.alerts) + "%" : "–",
+      n: `${ev.alerts - ev.true_alerts} false alarms`, good: ev.true_alerts === ev.alerts },
+  ];
+  for (const t of tiles) {
+    const card = el("div", { class: "card tile" });
+    const k = el("div", { class: "k" });
+    if (t.sev) k.append(sevBadge(t.sev)); else k.textContent = t.k;
+    card.append(k, el("div", { class: "v" + (t.good ? " good" : "") }, t.v));
+    if (t.n) card.append(el("div", { class: "n" }, t.n));
+    box.append(card);
+  }
+}
+
+// ---------- Line chart: activity per hour ----------
+function renderTimeline() {
+  const box = document.getElementById("timeline");
+  box.replaceChildren();
+  const W = box.clientWidth, H = 240, m = { t: 10, r: 112, b: 28, l: 40 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const { hours, series } = DATA.timeline;
+  const colors = [css("--series-1"), css("--series-2")];
+  const { max, step } = niceScale(Math.max(...series.flatMap(s => s.values)));
+  const x = i => m.l + (hours.length === 1 ? iw / 2 : (i / (hours.length - 1)) * iw);
+  const y = v => m.t + ih - (v / max) * ih;
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img",
+    "aria-label": "Line chart of failed SSH logins and web errors per hour" });
+
+  for (let v = 0; v <= max; v += step) {
+    const yy = y(v);
+    svg.append(svgEl("line", { x1: m.l, x2: m.l + iw, y1: yy, y2: yy, stroke: v ? css("--grid") : css("--axis") }));
+    svg.append(svgEl("text", { x: m.l - 8, y: yy + 4, "text-anchor": "end" }, fmt(v)));
+  }
+  // one date tick per day, at midnight
+  hours.forEach((h, i) => {
+    if (h.endsWith("00:00")) {
+      svg.append(svgEl("text", { x: x(i), y: H - 8, "text-anchor": "middle" },
+        new Date(h.slice(0, 10) + "T00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short" })));
+    }
+  });
+  series.forEach((s, si) => {
+    const d = s.values.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+    svg.append(svgEl("path", { d, fill: "none", stroke: colors[si], "stroke-width": 2,
+      "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    // direct label at the line's end, nudged apart so the two never collide
+    const lastY = y(s.values[s.values.length - 1]);
+    svg.append(svgEl("text", { class: "lab", x: m.l + iw + 8, y: lastY + 4 + (si ? 14 : -4) }, s.name));
+  });
+
+  const cross = svgEl("line", { y1: m.t, y2: m.t + ih, stroke: css("--axis"), opacity: 0 });
+  const dots = series.map((_, si) => svgEl("circle", { r: 4, fill: colors[si], stroke: css("--surface-1"),
+    "stroke-width": 2, opacity: 0 }));
+  svg.append(cross, ...dots);
+  const hit = svgEl("rect", { x: m.l, y: m.t, width: iw, height: ih, fill: "transparent" });
+  svg.append(hit);
+  box.append(svg);
+  const tip = tooltip(box);
+
+  hit.addEventListener("pointermove", e => {
+    const r = svg.getBoundingClientRect();
+    const px = (e.clientX - r.left) * (W / r.width);
+    const i = Math.max(0, Math.min(hours.length - 1, Math.round(((px - m.l) / iw) * (hours.length - 1))));
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("opacity", 1);
+    dots.forEach((d, si) => { d.setAttribute("cx", x(i)); d.setAttribute("cy", y(series[si].values[i])); d.setAttribute("opacity", 1); });
+    tip.show(hours[i], series.map((s, si) => ({ value: fmt(s.values[i]), label: s.name, color: colors[si] })),
+      x(i) * (r.width / W), m.t);
+  });
+  hit.addEventListener("pointerleave", () => {
+    cross.setAttribute("opacity", 0); dots.forEach(d => d.setAttribute("opacity", 0)); tip.hide();
+  });
+
+  const leg = document.getElementById("timeline-legend");
+  leg.replaceChildren();
+  series.forEach((s, si) => {
+    const item = el("span"); const key = el("b"); key.style.background = colors[si];
+    item.append(key, document.createTextNode(s.name)); leg.append(item);
+  });
+}
+
+// ---------- Bar chart: alerts by rule ----------
+function renderRules() {
+  const box = document.getElementById("rules");
+  box.replaceChildren();
+  const rows = DATA.rules, band = 30, barH = 16;
+  const W = box.clientWidth, labelW = Math.min(240, W * 0.6), H = rows.length * band;
+  const max = Math.max(...rows.map(r => r.value), 1);
+  const iw = W - labelW - 36;
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img",
+    "aria-label": "Bar chart of alerts per detection rule" });
+  const tip = tooltip(box);
+  svg.append(svgEl("line", { x1: labelW, x2: labelW, y1: 0, y2: H, stroke: css("--axis") }));
+
+  rows.forEach((r, i) => {
+    const y0 = i * band, w = Math.max(4, (r.value / max) * iw), by = y0 + (band - barH) / 2;
+    svg.append(svgEl("text", { class: "lab", x: labelW - 10, y: by + barH / 2 + 4, "text-anchor": "end" },
+      r.label.length > 38 ? r.label.slice(0, 37) + "…" : r.label));
+    // 4px rounded end, square at the baseline
+    const rad = Math.min(4, w);
+    const d = `M${labelW},${by}H${labelW + w - rad}Q${labelW + w},${by} ${labelW + w},${by + rad}` +
+              `V${by + barH - rad}Q${labelW + w},${by + barH} ${labelW + w - rad},${by + barH}H${labelW}Z`;
+    const bar = svgEl("path", { d, fill: css("--series-1") });
+    svg.append(bar);
+    svg.append(svgEl("text", { class: "lab", x: labelW + w + 6, y: by + barH / 2 + 4 }, fmt(r.value)));
+    const hit = svgEl("rect", { class: "bar-hit", x: 0, y: y0, width: W, height: band, fill: "transparent", tabindex: 0,
+      "aria-label": `${r.label}: ${r.value} alerts` });
+    const show = () => {
+      bar.setAttribute("opacity", 0.8);
+      const s = svg.getBoundingClientRect().width / W;
+      tip.show(`${r.rule_id} · ATT&CK ${r.technique}`, [{ value: fmt(r.value), label: `alerts · ${r.label}` }], (labelW + w) * s, y0 * s);
+    };
+    const hide = () => { bar.setAttribute("opacity", 1); tip.hide(); };
+    hit.addEventListener("pointerenter", show); hit.addEventListener("focus", show);
+    hit.addEventListener("pointerleave", hide); hit.addEventListener("blur", hide);
+    svg.append(hit);
+  });
+  box.append(svg);
+}
+
+// ---------- Alerts table with filters ----------
+const active = new Set(SEV);
+let query = "";
+function renderFilters() {
+  const box = document.getElementById("filters");
+  SEV.forEach(s => {
+    const b = el("button", { class: "chip", type: "button", "aria-pressed": "true" });
+    b.append(sevBadge(s), document.createTextNode(` ${DATA.severity[s]}`));
+    b.addEventListener("click", () => {
+      active.has(s) ? active.delete(s) : active.add(s);
+      b.setAttribute("aria-pressed", active.has(s));
+      renderTable();
+    });
+    box.append(b);
+  });
+  const search = el("input", { type: "search", placeholder: "Search IP, rule, ATT&CK…", "aria-label": "Search alerts" });
+  search.addEventListener("input", () => { query = search.value.toLowerCase(); renderTable(); });
+  box.append(search);
+}
+function renderTable() {
+  const body = document.getElementById("alert-rows");
+  body.replaceChildren();
+  const rows = DATA.alerts.filter(a => active.has(a.severity) &&
+    (!query || Object.values(a).join(" ").toLowerCase().includes(query)));
+  for (const a of rows) {
+    const tr = el("tr");
+    const sev = el("td"); sev.append(sevBadge(a.severity));
+    const rule = el("td"); rule.append(el("div", {}, a.rule_name), el("div", { class: "muted" }, a.rule_id));
+    const att = el("td", { class: "att" }); att.append(el("div", { class: "mono" }, a.mitre_technique), el("div", { class: "muted" }, a.mitre_name));
+    tr.append(sev, el("td", { class: "mono" }, a.alert_id), rule, att,
+      el("td", { class: "mono" }, a.src_ip), el("td", { class: "mono" }, a.first_seen),
+      el("td", { class: "mono" }, fmt(a.event_count)), el("td", {}, a.summary));
+    body.append(tr);
+  }
+  document.getElementById("alert-count").textContent = `Showing ${rows.length} of ${DATA.alerts.length} alerts`;
+}
+
+// ---------- Theme toggle + render ----------
+document.getElementById("theme").addEventListener("click", () => {
+  const root = document.documentElement;
+  const dark = root.dataset.theme ? root.dataset.theme === "dark"
+    : matchMedia("(prefers-color-scheme: dark)").matches;
+  root.dataset.theme = dark ? "light" : "dark";
+  drawCharts();
+});
+function drawCharts() { renderTimeline(); renderRules(); }
+renderTiles(); renderFilters(); renderTable(); drawCharts();
+let resizeTimer;
+addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawCharts, 120); });
+</script>
+</body>
+</html>

@@ -2,7 +2,7 @@
 
 A lightweight Security Information and Event Management (SIEM) pipeline in Python. It ingests SSH and web server logs, stores them in SQL, detects common attacks with rules mapped to MITRE ATT&CK, and reports alerts on a dashboard.
 
-> **Status:** in progress. Steps 1–5 of 8 are done: log generation, parsing, SQL storage, detection rules, alerting.
+> **Status:** in progress. Steps 1–6 of 8 are done: log generation, parsing, SQL storage, detection rules, alerting, dashboard.
 
 ## Why
 
@@ -50,6 +50,7 @@ python src/parse_logs.py                          # 2. load them into data/siem.
 python src/query.py --file queries/investigate.sql  # 3. run investigation queries
 python src/detect.py                              # 4. run detection rules, raise alerts
 python src/evaluate.py                            # 5. score alerts against ground truth
+python src/dashboard.py                           # 6. build the dashboard -> docs/index.html
 ```
 
 Generator options: `--days` (length of log period), `--seed` (repeatable output), `--start YYYY-MM-DD`, `--out` (folder).
@@ -94,6 +95,18 @@ Parsing details:
 
 Alerts are sorted by severity and saved to the `alerts` table and `data/alerts.csv`. Thresholds are constants at the top of `detect.py`, so the trade-off between missed attacks and false alarms can be tuned in one place.
 
+## Dashboard
+
+`src/dashboard.py` builds a single self-contained HTML page (`docs/index.html`) with no external dependencies:
+
+- Summary tiles: alerts by severity, recall and precision
+- Hourly activity chart: failed SSH logins and web 4xx errors, with hover readout
+- Alerts per detection rule
+- Searchable alert table, filterable by severity
+- Light and dark mode
+
+![Dashboard](docs/dashboard.png)
+
 ## Results
 
 `src/evaluate.py` matches each alert to the labelled attacks (same IP, overlapping time window) and reports recall and precision.
@@ -112,7 +125,7 @@ Alerts are sorted by severity and saved to the `alerts` table and `data/alerts.c
 - [x] Log parser and SQLite storage
 - [x] Detection rules mapped to MITRE ATT&CK
 - [x] Alerting with severity scoring
-- [ ] Dashboard
+- [x] Dashboard
 - [ ] ML anomaly detection compared against rule-based detections
 - [x] Evaluation against ground truth (precision / recall)
 - [ ] Harder attacks (low-and-slow, obfuscated payloads) to test the limits
