@@ -2,7 +2,7 @@
 
 A lightweight Security Information and Event Management (SIEM) pipeline in Python. It ingests SSH and web server logs, stores them in SQL, detects common attacks with rules mapped to MITRE ATT&CK, and reports alerts on a dashboard.
 
-> **Status:** in progress. Steps 1–3 of 8 are done: log generation, parsing, SQL storage.
+> **Status:** in progress. Steps 1–5 of 8 are done: log generation, parsing, SQL storage, detection rules, alerting.
 
 ## Why
 
@@ -48,6 +48,8 @@ python -m venv .venv
 python src/generate_logs.py --days 3 --seed 42   # 1. create logs
 python src/parse_logs.py                          # 2. load them into data/siem.db
 python src/query.py --file queries/investigate.sql  # 3. run investigation queries
+python src/detect.py                              # 4. run detection rules, raise alerts
+python src/evaluate.py                            # 5. score alerts against ground truth
 ```
 
 Generator options: `--days` (length of log period), `--seed` (repeatable output), `--start YYYY-MM-DD`, `--out` (folder).
@@ -70,16 +72,50 @@ Parsing details:
 - **No silent data loss:** lines that do not match a known format are counted and reported.
 - Every row keeps the original `raw` line as evidence.
 
+## Detection rules
+
+`src/detect.py` runs two families of rules, the same two that production SIEMs use:
+
+- **Behavioural (threshold) rules** group each IP's events into *bursts* (events less than 10 minutes apart), then alert when a burst looks like an attack. Grouping into bursts is what separates an attacker's 100 guesses in 3 minutes from a member of staff mistyping a password twice in a week.
+- **Signature rules** match known attack patterns in URL-decoded web requests.
+
+| Rule | Detects | Logic | Severity | ATT&CK |
+|------|---------|-------|----------|--------|
+| SSH-001 | SSH brute force | ≥20 failures in one burst, aimed at ≤2 accounts | High | T1110.001 |
+| SSH-002 | Successful login after brute force | Login from an IP with ≥10 failures in the previous hour | **Critical** | T1110.001 |
+| SSH-003 | Password spraying | ≥8 accounts in one burst, ≥1.5 tries per account | High | T1110.003 |
+| SSH-004 | Username enumeration | ≥8 non-existent usernames in one burst | Medium | T1110 |
+| WEB-001 | SQL injection | `UNION SELECT`, `' OR '1'='1`, `; DROP TABLE`, `SLEEP()`, `'--` | High | T1190 |
+| WEB-002 | Cross-site scripting | `<script`, `onerror=`, `onload=`, `javascript:` | Medium | T1190 |
+| WEB-003 | Path traversal | `../`, `..\`, `/etc/passwd`, `win.ini` | High | T1190 |
+| WEB-004 | Scanning / directory brute force | ≥15 HTTP 404s in one burst | Medium | T1595 |
+| WEB-005 | Web login brute force | ≥20 failed `POST /login` (HTTP 401) in one burst | High | T1110.001 |
+| WEB-006 | Known attack tool | User agent matches sqlmap, Nikto, Nmap, gobuster… | Low | T1595 |
+
+Alerts are sorted by severity and saved to the `alerts` table and `data/alerts.csv`. Thresholds are constants at the top of `detect.py`, so the trade-off between missed attacks and false alarms can be tuned in one place.
+
+## Results
+
+`src/evaluate.py` matches each alert to the labelled attacks (same IP, overlapping time window) and reports recall and precision.
+
+| Dataset | Attacks | Recall | Correct rule | Alerts | Precision |
+|---------|---------|--------|--------------|--------|-----------|
+| 3 days, seed 42 | 28 | 100% | 28/28 | 34 | 100% |
+| 7 days, 5 other seeds | 320 | 100% | 320/320 | 410 | 100% |
+
+**Limitations.** The attacks and the rules were designed together, so these scores show the rules work as intended, not that they would score the same on real traffic. Real attackers adapt: a "low and slow" brute force (one guess every 15 minutes) would slip between bursts, and encoded or obfuscated payloads can evade signatures. The ML step in the roadmap is aimed at this gap.
+
 ## Roadmap
 
 - [x] Project setup
 - [x] Synthetic log generator with ground-truth labels
 - [x] Log parser and SQLite storage
-- [ ] Detection rules mapped to MITRE ATT&CK
-- [ ] Alerting with severity scoring
+- [x] Detection rules mapped to MITRE ATT&CK
+- [x] Alerting with severity scoring
 - [ ] Dashboard
 - [ ] ML anomaly detection compared against rule-based detections
-- [ ] Evaluation write-up (precision / recall against ground truth)
+- [x] Evaluation against ground truth (precision / recall)
+- [ ] Harder attacks (low-and-slow, obfuscated payloads) to test the limits
 
 ## Ethics
 
