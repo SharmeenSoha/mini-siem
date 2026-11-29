@@ -1,0 +1,25 @@
+# Secrets - never commit these
+.env
+*.env
+*.key
+*.pem
+secrets.*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Generated data (recreate with: python src/generate_logs.py)
+data/*
+!data/.gitkeep
+*.db
+*.sqlite
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
