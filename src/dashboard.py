@@ -18,7 +18,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from evaluate import EXPECTED_RULES, overlaps
+from evaluate import alert_ips, score
 
 SEVERITIES = ["critical", "high", "medium", "low"]
 
@@ -61,13 +61,12 @@ def collect(conn):
     rules = [{"label": name, "rule_id": rid, "technique": tech, "value": n}
              for (rid, name, tech), n in sorted(by_rule.items(), key=lambda kv: -kv[1])]
 
-    caught = sum(any(overlaps(a, l) for a in alerts) for l in labels)
-    true_alerts = sum(any(overlaps(a, l) for l in labels) for a in alerts)
+    results, false_alarms = score(alerts, labels)
 
     totals = {
         "auth_events": conn.execute("SELECT COUNT(*) FROM auth_events").fetchone()[0],
         "web_events": conn.execute("SELECT COUNT(*) FROM web_events").fetchone()[0],
-        "attackers": len({a["src_ip"] for a in alerts}),
+        "attackers": len(set().union(*(alert_ips(a) for a in alerts))) if alerts else 0,
     }
 
     return {
@@ -75,8 +74,8 @@ def collect(conn):
         "window": [first, last],
         "totals": totals,
         "severity": {s: sum(a["severity"] == s for a in alerts) for s in SEVERITIES},
-        "evaluation": {"attacks": len(labels), "caught": caught,
-                       "alerts": len(alerts), "true_alerts": true_alerts},
+        "evaluation": {"attacks": len(results), "caught": sum(r["caught"] for r in results),
+                       "alerts": len(alerts), "true_alerts": len(alerts) - len(false_alarms)},
         "rules": rules,
         "timeline": timeline,
         "alerts": alerts,

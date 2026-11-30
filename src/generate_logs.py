@@ -15,6 +15,7 @@ networks (RFC 1918), so no real address is ever implicated.
 
 Usage:
     python src/generate_logs.py --days 3 --seed 42 --out data
+    python src/generate_logs.py --hard      # add evasive attacks designed to beat simple rules
 """
 
 import argparse
@@ -30,6 +31,7 @@ STAFF = ["alice", "bob", "carol", "dave", "erin", "farah", "omar"]
 STAFF_IPS = [f"10.0.0.{i}" for i in range(10, 30)]          # office network
 VISITOR_NETS = ["192.0.2.", "198.51.100."]                   # normal web visitors
 ATTACKER_NET = "203.0.113."                                  # attackers
+BOTNET_NET = "198.18."                                       # botnet (RFC 2544 benchmark range)
 
 COMMON_USERNAMES = ["root", "admin", "test", "user", "oracle", "postgres",
                     "ubuntu", "guest", "ftp", "deploy", "pi", "git"]
@@ -73,6 +75,7 @@ class LogGenerator:
         self.auth = []     # (datetime, line)
         self.access = []   # (datetime, line)
         self.labels = []   # dicts
+        self.next_attack_id = 1
         self.used_attacker_ips = set()
 
     # ---------- helpers ----------
@@ -100,9 +103,16 @@ class LogGenerator:
     def port(self):
         return self.rng.randint(32768, 60999)
 
-    def label(self, attack, source, ip, t0, t1, detail=""):
+    def new_attack_id(self):
+        attack_id = f"ATK-{self.next_attack_id:03d}"
+        self.next_attack_id += 1
+        return attack_id
+
+    def label(self, attack, source, ip, t0, t1, detail="", attack_id=None):
+        """Record ground truth. A distributed attack has several rows (one per IP)
+        that share one attack_id, so it still counts as ONE attack when scoring."""
         self.labels.append({
-            "attack_type": attack, "log_source": source, "src_ip": ip,
+            "attack_id": attack_id or self.new_attack_id(), "attack_type": attack, "log_source": source, "src_ip": ip,
             "start": t0.isoformat(), "end": t1.isoformat(), "detail": detail,
         })
 
@@ -237,6 +247,82 @@ class LogGenerator:
             t += timedelta(seconds=self.rng.uniform(0.2, 2))
         self.label("web_login_brute_force", "access", ip, t0, t)
 
+    # ---------- Evasive attacks (--hard) ----------
+    def botnet_ip(self):
+        while True:
+            ip = f"{BOTNET_NET}{self.rng.randint(0, 1)}.{self.rng.randint(1, 254)}"
+            if ip not in self.used_attacker_ips:
+                self.used_attacker_ips.add(ip)
+                return ip
+
+    def ssh_low_and_slow(self):
+        """Brute force, but one guess every 10-25 minutes so it never forms a burst."""
+        ip = self.attacker_ip()
+        user = self.rng.choice(["root", "admin"] + STAFF[:3])
+        t0 = t = self.rand_time()
+        guesses = self.rng.randint(30, 50)
+        for _ in range(guesses):
+            self.ssh_fail(t, user, ip, invalid=user not in STAFF and user != "root")
+            t += timedelta(minutes=self.rng.uniform(10.5, 25))
+        self.label("ssh_low_and_slow", "auth", ip, t0, t, f"target={user}; guesses={guesses}")
+
+    def ssh_distributed_brute_force(self):
+        """A botnet: many IPs, each making only 1-3 guesses at the same account."""
+        attack_id = self.new_attack_id()
+        user = self.rng.choice(["root"] + STAFF[:3])
+        t_start = self.rand_time()
+        n_ips = self.rng.randint(25, 45)
+        for _ in range(n_ips):
+            ip = self.botnet_ip()
+            t0 = t = t_start + timedelta(minutes=self.rng.uniform(0, 40))
+            for _ in range(self.rng.randint(1, 3)):
+                self.ssh_fail(t, user, ip, invalid=user not in STAFF and user != "root")
+                t += timedelta(seconds=self.rng.uniform(5, 60))
+            self.label("ssh_distributed_brute_force", "auth", ip, t0, t,
+                       f"target={user}; botnet_size={n_ips}", attack_id=attack_id)
+
+    def web_obfuscated_payloads(self, kind, payloads, param_paths):
+        """Same attacks as before, written to dodge simple text patterns,
+        and sent with a normal browser user agent."""
+        ip = self.attacker_ip()
+        ua = self.rng.choice(BROWSER_UAS)
+        t0 = t = self.rand_time()
+        for _ in range(self.rng.randint(6, 15)):
+            payload = self.rng.choice(payloads)
+            self.access.append(self.web_line(t, ip, "GET", f"{self.rng.choice(param_paths)}{payload}",
+                                             self.rng.choice([200, 400, 403, 500]),
+                                             self.rng.randint(0, 5000), ua))
+            t += timedelta(seconds=self.rng.uniform(2, 20))
+        self.label(kind, "access", ip, t0, t, "obfuscated")
+
+    def web_stealth_scan(self):
+        """Scanner disguised as Chrome, requesting one path every 6-20 minutes."""
+        ip = self.attacker_ip()
+        ua = BROWSER_UAS[0]
+        t0 = t = self.rand_time()
+        paths = self.rng.sample(SCAN_PATHS, k=len(SCAN_PATHS)) + self.rng.sample(SCAN_PATHS, k=10)
+        for path in paths:
+            status = 404 if self.rng.random() < 0.85 else self.rng.choice([200, 301, 403])
+            self.access.append(self.web_line(t, ip, "GET", path, status, self.rng.randint(0, 800), ua))
+            t += timedelta(minutes=self.rng.uniform(6, 20))
+        self.label("web_stealth_scan", "access", ip, t0, t, f"requests={len(paths)}")
+
+    def build_hard(self, days):
+        # Payloads use SQL comments instead of spaces, odd operators and
+        # double URL-encoding (%2527 decodes to %27, which decodes to ').
+        sqli_obf = ["1'/**/OR/**/'1'='1", "1'/**/UnIoN/**/SeLeCt/**/username,password/**/FROM/**/users--",
+                    "1'||'1'='1", "admin'%23", "1%2527%2520OR%25201%253D1", "1'%0aOR%0a1=1%23"]
+        xss_obf = ["%253Cscript%253Ealert(1)%253C/script%253E", "%3Cbody%20onpageshow=alert(1)%3E",
+                   "%3Ciframe%20src=javascript%26colon;alert(1)%3E", "%3Cdetails%20open%20ontoggle=alert(1)%3E"]
+        self.ssh_low_and_slow()
+        self.web_stealth_scan()
+        for _ in range(max(1, days)):
+            self.ssh_distributed_brute_force()
+            self.web_obfuscated_payloads("web_sqli_obfuscated", sqli_obf,
+                                         ["/products?id=", "/search?q=", "/login?user="])
+            self.web_obfuscated_payloads("web_xss_obfuscated", xss_obf,
+                                         ["/search?q=", "/contact?msg=", "/blog?comment="])
+
     # ---------- run ----------
     def build(self, days):
         self.normal_ssh(count=60 * days)
@@ -278,6 +364,7 @@ def main():
     p.add_argument("--seed", type=int, default=42, help="random seed for repeatable output")
     p.add_argument("--out", type=Path, default=Path("data"), help="output folder (default data/)")
     p.add_argument("--start", help="start date YYYY-MM-DD (default: N days before today)")
+    p.add_argument("--hard", action="store_true", help="also add evasive attacks")
     args = p.parse_args()
 
     if args.start:
@@ -286,10 +373,12 @@ def main():
         start = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=args.days)
     gen = LogGenerator(start, args.days, args.seed)
     gen.build(args.days)
+    if args.hard:
+        gen.build_hard(args.days)
     gen.write(args.out)
 
     print(f"Wrote {len(gen.auth):,} auth lines, {len(gen.access):,} access lines, "
-          f"{len(gen.labels)} labelled attacks to {args.out.resolve()}")
+          f"{len({l['attack_id'] for l in gen.labels})} labelled attacks to {args.out.resolve()}")
 
 
 if __name__ == "__main__":

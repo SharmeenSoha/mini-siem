@@ -92,6 +92,7 @@ CREATE TABLE web_events (
 );
 
 CREATE TABLE labels (
+    attack_id    TEXT,              -- one attack can span several IPs (e.g. a botnet)
     attack_type  TEXT,
     log_source   TEXT,
     src_ip       TEXT,
@@ -195,12 +196,12 @@ def load_labels(conn, path):
     if not path.exists():
         return 0
     with open(path, encoding="utf-8", newline="") as f:
-        rows = [(r["attack_type"], r["log_source"], r["src_ip"],
+        rows = [(r.get("attack_id") or f"ATK-{i:03d}", r["attack_type"], r["log_source"], r["src_ip"],
                  datetime.fromisoformat(r["start"]).strftime("%Y-%m-%d %H:%M:%S"),
                  datetime.fromisoformat(r["end"]).strftime("%Y-%m-%d %H:%M:%S"),
-                 r["detail"]) for r in csv.DictReader(f)]
-    conn.executemany("INSERT INTO labels VALUES (?, ?, ?, ?, ?, ?)", rows)
-    return len(rows)
+                 r["detail"]) for i, r in enumerate(csv.DictReader(f), start=1)]
+    conn.executemany("INSERT INTO labels VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+    return len({r[0] for r in rows})
 
 
 def main():
