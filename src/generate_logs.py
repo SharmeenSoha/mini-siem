@@ -28,7 +28,7 @@ from pathlib import Path
 HOST = "web01"
 TZ = timezone(timedelta(hours=4))  # Gulf Standard Time
 
-STAFF = ["alice", "bob", "carol", "dave", "erin", "farah", "omar"]
+STAFF = ["alice", "anna", "bradly", "brennan", "clare", "lisa", "george"]
 STAFF_IPS = [f"10.0.0.{i}" for i in range(10, 30)]          # office network
 VISITOR_NETS = ["192.0.2.", "198.51.100."]                   # normal web visitors
 ATTACKER_NET = "203.0.113."                                  # attackers
@@ -119,7 +119,7 @@ class LogGenerator:
 
     # ---------- SSH (auth.log) ----------
     def ssh_line(self, t, msg):
-        # Classic syslog timestamp: "Nov  8 09:01:02" (day padded to 2 chars)
+        # Classic syslog timestamp: "Nov  8 09:01:02" 
         stamp = f"{t.strftime('%b')} {t.day:>2} {t.strftime('%H:%M:%S')}"
         return (t, f"{stamp} {HOST} sshd[{self.pid()}]: {msg}")
 
@@ -151,7 +151,7 @@ class LogGenerator:
             self.ssh_success(t, user, ip, method)
 
     def ssh_brute_force(self, succeed=False):
-        """One IP hammers one account with many fast guesses."""
+        """One IP tries with one account with many fast guesses."""
         ip = self.attacker_ip()
         user = self.rng.choice(["root", "admin"] + STAFF[:2])
         t0 = t = self.rand_time()
@@ -226,7 +226,7 @@ class LogGenerator:
         self.label(kind, "access", ip, t0, t)
 
     def web_scan(self):
-        """Directory / vulnerability scanner: lots of requests, mostly 404."""
+        """Directory / vulnerability scanner with lots of requests, mostly 404."""
         ip = self.attacker_ip()
         ua = self.rng.choice(SCANNER_UAS)
         t0 = t = self.rand_time()
