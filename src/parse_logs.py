@@ -24,8 +24,7 @@ from pathlib import Path
 from urllib.parse import unquote_plus
 
 # ---------------------------------------------------------------------------
-# Regular expressions ("regex") - patterns that describe what a line looks like.
-# (?P<name>...) captures that part of the line under a name we can use later.
+# Regex templates: (?P<name>...) saves that part of the line, e.g. m["ip"]
 # ---------------------------------------------------------------------------
 
 # Front of every syslog line: "Nov 25 05:50:14 web01 sshd[63950]: <message>"
@@ -111,7 +110,7 @@ CREATE INDEX idx_web_status ON web_events(status);
 
 def syslog_timestamp(month, day, time_str, now):
     """
-    Syslog lines have no year (a real quirk). Assume the current year, but if
+    Syslog lines have no year. Assume the current year, but if
     that would put the event in the future, it must be from last year
     (e.g. reading December logs in January).
     """
