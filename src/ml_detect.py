@@ -1,9 +1,9 @@
 """
 ml_detect.py - Unsupervised anomaly detection, compared against the rules.
 
-The rules in detect.py were written by someone who knew what each attack looks
+The rules in detect.py are written with knowledge of what each attack looks
 like. This model is never told. It learns what NORMAL activity looks like and
-flags whatever doesn't fit, which is how ML is used to catch attacks nobody has
+flags whatever doesn't fit, which is why ML is used to catch attacks nobody has
 written a rule for yet.
 
 How it works
@@ -14,8 +14,6 @@ How it works
   3. Score a DIFFERENT dataset (the TEST data) and flag the most unusual IP-days.
   4. Mark the flags against the answer sheet, and compare with the rules.
 
-Training on one dataset and testing on another is essential: testing on the
-data a model learned from makes it look better than it is.
 
 Usage:
     python src/ml_detect.py --train data/train/siem.db --test data/siem.db
