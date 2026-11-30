@@ -49,7 +49,7 @@ DISTRIBUTED_MIN_IPS = 10             # SSH-006: one account attacked from many I
 DISTRIBUTED_MAX_PER_IP = 5           #          ...each making only a few guesses
 SLOW_SCAN_GAP = timedelta(hours=1)   # WEB-007: 404s spread out over hours
 
-# Signatures for web attacks, checked against the NORMALISED request (see normalise()).
+# Signatures for web attacks
 SIGNATURES = {
     "WEB-001": re.compile(
         r"union\s+(all\s+)?select|'\s*(or|and)\s+['\d]|'\s*\|\||;\s*drop\s+table"
@@ -96,16 +96,14 @@ RULES = {
 def normalise(text):
     """
     Undo common tricks attackers use to hide payloads from text patterns:
-      * URL-encoding applied twice or more (%2527 -> %27 -> ')
-      * SQL comments used instead of spaces (UNION/**/SELECT)
-      * HTML entities (&colon; -> :)
+      
     """
     for _ in range(3):                      # decode until nothing changes
         decoded = unquote_plus(text)
         if decoded == text:
             break
         text = decoded
-    text = re.sub(r"/\*.*?\*/", " ", text)   # /**/ comments -> space
+    text = re.sub(r"/\*.*?\*/", " ", text)   # /**/ comments with space
     text = text.replace("&colon;", ":").replace("&lt;", "<").replace("&gt;", ">")
     return re.sub(r"\s+", " ", text)
 
