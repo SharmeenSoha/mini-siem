@@ -2,7 +2,7 @@
 
 A lightweight Security Information and Event Management (SIEM) pipeline in Python. It ingests SSH and web server logs, stores them in SQL, detects attacks with rules mapped to MITRE ATT&CK, compares those rules against an unsupervised ML anomaly detector, and reports alerts on a dashboard.
 
-> **Status:** in progress. All 8 planned steps are done: log generation, parsing, SQL storage, detection rules, alerting, dashboard, evasion testing and ML anomaly detection.
+![mini-siem dashboard](docs/dashboard.png)
 
 ## Why
 
@@ -74,6 +74,12 @@ python src/dashboard.py                           # 7. build the dashboard -> do
 
 Run `ml_detect.py` before `dashboard.py` to include the ML comparison; without it, the dashboard skips that section.
 
+To reproduce every number in the results tables below (takes about a minute):
+
+```bash
+python src/benchmark.py
+```
+
 Generator options: `--days` (length of log period), `--seed` (repeatable output), `--start YYYY-MM-DD`, `--out` (folder).
 
 Steps 1–6 use only the Python standard library. The ML step needs scikit-learn and NumPy (`requirements.txt`).
@@ -121,36 +127,22 @@ Signature rules run on a **normalised** request: URL-decoded repeatedly until st
 
 Alerts are sorted by severity and saved to the `alerts` table and `data/alerts.csv`. Thresholds are constants at the top of `detect.py`, so the trade-off between missed attacks and false alarms can be tuned in one place.
 
-## Dashboard
-
-`src/dashboard.py` builds a single self-contained HTML page (`docs/index.html`) with no external dependencies:
-
-- Summary tiles: alerts by severity, recall and precision
-- Hourly activity chart: failed SSH logins and web 4xx errors, with hover readout
-- Alerts per detection rule
-- Rules vs machine learning: detection rate per attack type, ML precision, and the ML's most unusual flags with explanations (including false alarms)
-- Searchable alert table, filterable by severity
-- Light and dark mode
-
-![Dashboard](docs/dashboard.png)
-
 ## Results
 
-`src/evaluate.py` matches each alert to the labelled attacks (same IP, overlapping time window) and reports recall and precision.
+`src/evaluate.py` matches each alert to the labelled attacks (same IP, overlapping time window) and reports recall and precision. A botnet counts as one attack, caught if any of its IPs is covered by an alert.
+
+All results below come from `src/benchmark.py`: **5 test datasets** (7 days each, `--hard`, seeds 42, 7, 99, 2024 and 31337, fixed start date), containing **435 attacks, 115 of them evasive**. Every detector is measured on the same datasets.
 
 ### Before and after evasion testing
 
-The original 10 rules scored 100% on the standard attacks. Against the evasive attacks they missed most of them:
+The original 10 rules (`detect.py --original`) caught every standard attack but only about a quarter of the evasive ones:
 
-| Rules | Dataset | Recall | Missed |
-|-------|---------|--------|--------|
-| Original (10 rules) | 3 days, seed 42, `--hard` | 30/39 = **77%** | all low-and-slow, botnet, stealth-scan and obfuscated XSS attacks; 1 of 3 obfuscated SQLi |
-| Original (10 rules) | 7 days × 6 seeds, `--hard` | 79–82% | same pattern |
-| Improved (13 rules + normalisation) | 3 days, seed 42, `--hard` | 39/39 = **100%** | – |
-| Improved | 7 days × 6 seeds, `--hard` | 522/522 = **100%** | – |
-| Improved | 7 days × 6 seeds, standard | 384/384 = 100% | – |
+| Rules | Attacks caught | Evasive attacks caught | Precision |
+|-------|----------------|------------------------|-----------|
+| Original (10 rules) | 350/435 = **80.5%** | 30/115 = **26.1%** | 100% (0 false of 438 alerts) |
+| Improved (13 rules + normalisation) | 435/435 = **100%** | 115/115 = **100%** | 100% (0 false of 522 alerts) |
 
-Precision stayed at 100% (no false alarms) in every run.
+The original rules missed every low-and-slow attack, botnet, stealth scan and obfuscated XSS attempt, and 5 of 35 obfuscated SQL injections. The per-attack-type breakdown is in the machine learning section below.
 
 **A bug found by testing.** In one dataset (seed 7) a botnet attack went undetected. A separate, loud brute force hit the same account at the same time, and the first version of SSH-006 required *every* IP to be quiet, so one loud attacker hid the whole botnet. Attackers use this deliberately as a decoy. The fix: SSH-006 now counts only the quiet IPs, since the loud one already raises its own SSH-001 alert.
 
@@ -168,26 +160,58 @@ The rules work because they were written by someone who knew what each attack lo
 - **Alarm threshold:** set so a chosen percentage of normal training IP-days would score above it (default 2%).
 - **Explanations:** each flag lists the features furthest from normal, e.g. `posts high, error_ratio high, asset_share low`.
 
-**Results** on 5 test datasets (7 days each, `--hard`, 435 attacks):
+**Results** on the same 5 benchmark datasets (435 attacks, 115 evasive):
 
 | Detector | Attacks caught | Evasive attacks caught | Precision |
 |----------|----------------|------------------------|-----------|
-| Original rules (10) | 79–82% | ~25% | 100% |
-| Improved rules (13 + normalisation) | 100% | 100% | 100% |
-| ML, threshold 5% | 99.5% | – | 66% |
-| ML, threshold 2% (default) | 97% | 114/115 = 99% | 79% |
-| ML, threshold 1% | 95% | – | 88% |
-| ML, threshold 0.5% | 90% | – | 93% |
+| Original rules (10) | 350/435 = 80.5% | 30/115 = 26.1% | 100% (0 false of 438 alerts) |
+| Improved rules (13 + normalisation) | 435/435 = 100% | 115/115 = 100% | 100% (0 false of 522 alerts) |
+| ML, threshold 5% | 433/435 = 99.5% | 115/115 = 100% | 65.9% (593 false of 1,740 flags) |
+| **ML, threshold 2% (default)** | **423/435 = 97.2%** | **114/115 = 99.1%** | **79.1% (262 false of 1,254 flags)** |
+| ML, threshold 1% | 414/435 = 95.2% | 112/115 = 97.4% | 87.7% (138 false of 1,120 flags) |
+| ML, threshold 0.5% | 393/435 = 90.3% | 112/115 = 97.4% | 92.9% (74 false of 1,035 flags) |
+| Improved rules + ML (default) | 435/435 = 100% | 115/115 = 100% | – |
 
 ML precision is measured per flagged IP-day; rule precision per alert.
 
+Caught per attack type:
+
+| Attack type | Original rules | Improved rules | ML (default) |
+|-------------|----------------|----------------|--------------|
+| SSH brute force | 75/75 | 75/75 | 75/75 |
+| Password spraying | 35/35 | 35/35 | 35/35 |
+| Username enumeration | 35/35 | 35/35 | 35/35 |
+| SQL injection | 35/35 | 35/35 | 35/35 |
+| Cross-site scripting | 35/35 | 35/35 | 35/35 |
+| Path traversal | 35/35 | 35/35 | **24/35** |
+| Web scanning | 35/35 | 35/35 | 35/35 |
+| Web login brute force | 35/35 | 35/35 | 35/35 |
+| Low-and-slow brute force *(evasive)* | **0/5** | 5/5 | 4/5 |
+| Botnet brute force *(evasive)* | **0/35** | 35/35 | 35/35 |
+| Obfuscated SQL injection *(evasive)* | 30/35 | 35/35 | 35/35 |
+| Obfuscated XSS *(evasive)* | **0/35** | 35/35 | 35/35 |
+| Stealth scan *(evasive)* | **0/5** | 5/5 | 5/5 |
+
 **What this shows**
-- **ML caught what the original rules missed.** It flagged 99% of the evasive attacks (botnets, low-and-slow, obfuscated payloads, stealth scans) without a single rule written for them. Botnet IPs stand out because they fail and never succeed, a combination normal staff never produce.
-- **The price is false alarms.** Every threshold trades missed attacks against false alarms. At the default, roughly 1 in 5 ML flags is a normal user who did something unusual, such as browsing late at night or hitting several broken links.
+- **ML caught what the original rules missed.** It flagged 114 of 115 evasive attacks (99.1%) (botnets, low-and-slow, obfuscated payloads, stealth scans) without a single rule written for them. Botnet IPs stand out because they fail and never succeed, a combination normal staff never produce.
+- **The price is false alarms.** Every threshold trades missed attacks against false alarms. At the default, about 1 in 5 ML flags (262 of 1,254) is a normal user who did something unusual, such as browsing late at night or hitting several broken links.
 - **ML is weak where content matters more than behaviour.** Path traversal was caught only 24/35 times at the default threshold: a handful of short requests looks like ordinary browsing, and the model's features only roughly capture the content.
-- **Training data has to be clean.** The first version trained on attack-heavy data and caught only 20/39 attacks, missing every brute force. Botnet traffic made "many failed logins" look normal. Isolation Forests assume attacks are rare, so the fix was a clean baseline period, which is also how anomaly detection is deployed in practice.
+- **Training data has to be clean.** In an early test (seed 42, 3 days), a model trained on attack-heavy data (`--hard`, seed 1, 7 days) instead of `--baseline` caught only 20/39 attacks and missed every brute force. Botnet traffic made "many failed logins" look normal. Isolation Forests assume attacks are rare, so the fix was a clean baseline period, which is also how anomaly detection is deployed in practice.
 
 **Conclusion:** the two approaches complement each other. Rules are precise and explainable for known attacks. ML is a safety net for attacks nobody has written a rule for yet, and its alerts suit a lower-priority "investigate" queue rather than paging someone.
+
+## Dashboard
+
+`src/dashboard.py` builds a single self-contained HTML page (`docs/index.html`) with no external dependencies:
+
+- Summary tiles: alerts by severity, recall and precision
+- Hourly activity chart: failed SSH logins and web 4xx errors, with hover readout
+- Alerts per detection rule
+- Rules vs machine learning: detection rate per attack type, ML precision, and the ML's most unusual flags with explanations (including false alarms)
+- Searchable alert table, filterable by severity
+- Light and dark mode
+
+The screenshot at the top of this README shows the full page.
 
 ## Limitations
 

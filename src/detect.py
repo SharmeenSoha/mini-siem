@@ -13,6 +13,7 @@ Each rule has an ID, a severity, and a MITRE ATT&CK technique.
 
 Usage:
     python src/detect.py
+    python src/detect.py --original    # the first 10 rules only, before evasion testing
 """
 
 import argparse
@@ -61,6 +62,17 @@ SIGNATURES = {
         r"\.\.[/\\]|/etc/(passwd|shadow)|win\.ini",
         re.IGNORECASE),
 }
+
+# The first version of the signatures (step 4), kept so the benchmark can measure
+# how the rules performed before evasion testing. Not used unless --original.
+ORIGINAL_SIGNATURES = {
+    "WEB-001": re.compile(
+        r"union\s+select|'\s*(or|and)\s+['\d]|;\s*drop\s+table|sleep\s*\(\d+\)|'\s*--",
+        re.IGNORECASE),
+    "WEB-002": re.compile(r"<\s*script|on(error|load)\s*=|javascript:|<\s*(svg|img)\b", re.IGNORECASE),
+    "WEB-003": re.compile(r"\.\.[/\\]|/etc/(passwd|shadow)|win\.ini", re.IGNORECASE),
+}
+ADDED_AFTER_EVASION_TESTING = {"SSH-005", "SSH-006", "WEB-007"}
 
 KNOWN_TOOL_AGENTS = re.compile(r"sqlmap|nikto|nmap|gobuster|dirbuster|masscan|wpscan", re.IGNORECASE)
 
@@ -222,7 +234,7 @@ def ssh_rules(conn):
 # ---------------------------------------------------------------------------
 # Web rules
 # ---------------------------------------------------------------------------
-def web_rules(conn):
+def web_rules(conn, original=False):
     alerts = []
     events = conn.execute(
         "SELECT ts, src_ip, method, path, query, status, user_agent FROM web_events "
@@ -230,10 +242,12 @@ def web_rules(conn):
 
     for ip, rows in by_ip(events).items():
         # Signature rules: group matching requests per IP into bursts, one alert each.
-        for rule_id, pattern in SIGNATURES.items():
-            hits = [r for r in rows if pattern.search(normalise(f"{r['path']}?{r['query'] or ''}"))]
+        signatures = ORIGINAL_SIGNATURES if original else SIGNATURES
+        clean = (lambda text: text) if original else normalise
+        for rule_id, pattern in signatures.items():
+            hits = [r for r in rows if pattern.search(clean(f"{r['path']}?{r['query'] or ''}"))]
             for burst in bursts(hits):
-                example = normalise(f"{burst[0]['path']}?{burst[0]['query'] or ''}").rstrip("?")
+                example = clean(f"{burst[0]['path']}?{burst[0]['query'] or ''}").rstrip("?")
                 alerts.append(make_alert(rule_id, ip, burst,
                     f"{len(burst)} malicious requests, e.g. {example[:80]}"))
 
@@ -301,22 +315,30 @@ def save(conn, alerts, csv_path):
         w.writerows(alerts)
 
 
+def run_rules(conn, original=False):
+    """Run every rule and return the alerts, most urgent first, with IDs assigned."""
+    conn.row_factory = sqlite3.Row  # lets us use row["column_name"]
+    alerts = ssh_rules(conn) + web_rules(conn, original)
+    if original:
+        alerts = [a for a in alerts if a["rule_id"] not in ADDED_AFTER_EVASION_TESTING]
+    alerts.sort(key=lambda a: (SEVERITY_ORDER[a["severity"]], a["first_seen"]))
+    for i, a in enumerate(alerts, start=1):
+        a["alert_id"] = f"ALR-{i:04d}"
+    return alerts
+
+
 def main():
     p = argparse.ArgumentParser(description="Run detection rules and raise alerts.")
     p.add_argument("--db", type=Path, default=Path("data/siem.db"))
     p.add_argument("--csv", type=Path, default=Path("data/alerts.csv"))
+    p.add_argument("--original", action="store_true",
+                   help="run the original 10 rules (before evasion testing) for comparison")
     args = p.parse_args()
     if not args.db.exists():
         raise SystemExit(f"No database at {args.db}. Run: python src/parse_logs.py")
 
     conn = sqlite3.connect(args.db)
-    conn.row_factory = sqlite3.Row  # lets us use row["column_name"]
-
-    alerts = ssh_rules(conn) + web_rules(conn)
-    # Most urgent first, then oldest first
-    alerts.sort(key=lambda a: (SEVERITY_ORDER[a["severity"]], a["first_seen"]))
-    for i, a in enumerate(alerts, start=1):
-        a["alert_id"] = f"ALR-{i:04d}"
+    alerts = run_rules(conn, args.original)
     save(conn, alerts, args.csv)
     conn.close()
 
@@ -328,6 +350,8 @@ def main():
               f"{a['first_seen']}  {a['rule_name']}")
         print(f"{'':12}{a['summary']}")
     print(f"\nSaved to the 'alerts' table and {args.csv}")
+    if args.original:
+        print("Note: these are the ORIGINAL rules. Run without --original to restore the current ones.")
 
 
 if __name__ == "__main__":

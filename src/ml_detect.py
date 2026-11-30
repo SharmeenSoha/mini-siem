@@ -141,7 +141,7 @@ class Detector:
         return ", ".join(f"{self.names[i]} {'high' if z[i] > 0 else 'low'}" for i in order)
 
 
-def run(train_conn, test_conn, percentile=THRESHOLD_PERCENTILE):
+def run(train_conn, test_conn, percentile=THRESHOLD_PERCENTILE, quiet=False):
     results = []
     for source, builder, names in (("auth", auth_features, AUTH_FEATURES),
                                    ("web", web_features, WEB_FEATURES)):
@@ -155,7 +155,8 @@ def run(train_conn, test_conn, percentile=THRESHOLD_PERCENTILE):
                 "flagged": int(s >= det.threshold),
                 "reason": det.explain(x) if s >= det.threshold else "",
             })
-        print(f"  {source:5} model: trained on {len(X_train):,} IP-days, scored {len(X_test):,}, "
+        if not quiet:
+            print(f"  {source:5} model: trained on {len(X_train):,} IP-days, scored {len(X_test):,}, "
               f"flagged {sum(r['flagged'] for r in results if r['source'] == source)}")
     return results
 
