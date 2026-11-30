@@ -1,11 +1,8 @@
 """
-dashboard.py - Build an HTML dashboard from the mini-siem database.
+dashboard.py - An HTML dashboard from the mini-siem database.
 
 Reads alerts and events from data/siem.db, works out the numbers, and writes
-ONE self-contained web page (no internet or extra installs needed to view it).
-
-By default the page is written to docs/index.html, which GitHub Pages can
-publish as a live website straight from the repo.
+ONE self-contained web page.
 
 Usage:
     python src/dashboard.py
