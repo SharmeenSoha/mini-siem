@@ -16,6 +16,7 @@ networks (RFC 1918), so no real address is ever implicated.
 Usage:
     python src/generate_logs.py --days 3 --seed 42 --out data
     python src/generate_logs.py --hard      # add evasive attacks designed to beat simple rules
+    python src/generate_logs.py --baseline  # normal traffic only (for training ML on "normal")
 """
 
 import argparse
@@ -324,9 +325,11 @@ class LogGenerator:
                                          ["/search?q=", "/contact?msg=", "/blog?comment="])
 
     # ---------- run ----------
-    def build(self, days):
+    def build(self, days, attacks=True):
         self.normal_ssh(count=60 * days)
         self.normal_web(sessions=400 * days)
+        if not attacks:
+            return
 
         for _ in range(2 * days):
             self.ssh_brute_force(succeed=False)
@@ -352,8 +355,9 @@ class LogGenerator:
             with open(out / name, "w", encoding="utf-8", newline="\n") as f:
                 f.writelines(line + "\n" for _, line in rows)
         self.labels.sort(key=lambda r: r["start"])
+        fields = ["attack_id", "attack_type", "log_source", "src_ip", "start", "end", "detail"]
         with open(out / "labels.csv", "w", encoding="utf-8", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=list(self.labels[0].keys()))
+            w = csv.DictWriter(f, fieldnames=fields)
             w.writeheader()
             w.writerows(self.labels)
 
@@ -365,6 +369,7 @@ def main():
     p.add_argument("--out", type=Path, default=Path("data"), help="output folder (default data/)")
     p.add_argument("--start", help="start date YYYY-MM-DD (default: N days before today)")
     p.add_argument("--hard", action="store_true", help="also add evasive attacks")
+    p.add_argument("--baseline", action="store_true", help="normal traffic only, no attacks")
     args = p.parse_args()
 
     if args.start:
@@ -372,7 +377,9 @@ def main():
     else:
         start = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=args.days)
     gen = LogGenerator(start, args.days, args.seed)
-    gen.build(args.days)
+    if args.baseline and args.hard:
+        p.error("--baseline and --hard can't be used together")
+    gen.build(args.days, attacks=not args.baseline)
     if args.hard:
         gen.build_hard(args.days)
     gen.write(args.out)

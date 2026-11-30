@@ -98,6 +98,11 @@
   tr:hover td { background: var(--wash); }
   .count { font-size: 12px; color: var(--text-secondary); margin-top: 10px; }
   .theme { font: inherit; font-size: 12px; }
+  .section-head { margin: 32px 0 12px; }
+  .section-head h2 { font-size: 18px; }
+  .legend.top { margin: 12px 0 0; }
+  .legend i { width: 12px; height: 12px; border-radius: 2px; display: inline-block; }
+  td.verdict-no { color: var(--text-secondary); font-style: italic; }
   footer { margin-top: 24px; font-size: 12px; color: var(--text-secondary); }
 </style>
 </head>
@@ -128,7 +133,33 @@
     </div>
   </section>
 
-  <section class="card">
+  <section id="ml-section" hidden>
+    <div class="section-head">
+      <h2>Rules vs machine learning</h2>
+      <p class="sub">An Isolation Forest trained only on normal traffic, never shown an attack, compared with the detection rules</p>
+    </div>
+    <div class="grid tiles" id="ml-tiles"></div>
+    <div class="grid two">
+      <div class="card">
+        <h2>Attacks caught, by attack type</h2>
+        <p class="sub">Share of each attack type detected</p>
+        <div class="legend top" id="compare-legend"></div>
+        <div class="chart" id="compare"></div>
+      </div>
+      <div class="card">
+        <h2>Most unusual activity (ML)</h2>
+        <p class="sub">Top flags and the features furthest from normal. Higher score = more unusual.</p>
+        <div class="table-wrap" style="margin-top:12px">
+          <table>
+            <thead><tr><th>Score</th><th>Source</th><th>IP / day</th><th>Why it was flagged</th><th>Actually</th></tr></thead>
+            <tbody id="ml-rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" style="margin-top:16px">
     <h2>Alerts</h2>
     <p class="sub">Most urgent first. Filter by severity or search any field.</p>
     <div class="filters" id="filters" role="group" aria-label="Severity filter"></div>
@@ -365,6 +396,90 @@ function renderTable() {
   document.getElementById("alert-count").textContent = `Showing ${rows.length} of ${DATA.alerts.length} alerts`;
 }
 
+// ---------- Machine learning section ----------
+function renderMlTiles() {
+  const ml = DATA.ml, t = ml.totals, box = document.getElementById("ml-tiles");
+  box.replaceChildren();
+  const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "–";
+  const tiles = [
+    { k: "Rules: attacks caught", v: pct(t.rules, t.n), n: `${t.rules} of ${t.n} attacks` },
+    { k: "ML: attacks caught", v: pct(t.ml, t.n), n: `${t.ml} of ${t.n}, with no attack examples` },
+    { k: "ML: precision", v: pct(ml.flags - ml.false_flags, ml.flags), n: `${ml.false_flags} false alarms in ${ml.flags} flags` },
+    { k: "Rules + ML combined", v: pct(t.either, t.n), n: `${t.either} of ${t.n} attacks`, good: t.either === t.n },
+  ];
+  for (const x of tiles) {
+    const card = el("div", { class: "card tile" });
+    card.append(el("div", { class: "k" }, x.k), el("div", { class: "v" + (x.good ? " good" : "") }, x.v),
+      el("div", { class: "n" }, x.n));
+    box.append(card);
+  }
+}
+
+function renderCompare() {
+  const box = document.getElementById("compare");
+  box.replaceChildren();
+  const rows = DATA.ml.by_type, band = 34, barH = 11, gap = 2;
+  const W = box.clientWidth, labelW = Math.min(180, W * 0.42), H = rows.length * band + 22;
+  const iw = W - labelW - 44;
+  const series = [{ key: "rules", name: "Rules", color: css("--series-1") },
+                  { key: "ml", name: "Machine learning", color: css("--series-2") }];
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img",
+    "aria-label": "Grouped bar chart: share of each attack type caught by rules and by machine learning" });
+  const tip = tooltip(box);
+  const x = v => labelW + v * iw;
+  for (const v of [0, 0.5, 1]) {
+    svg.append(svgEl("line", { x1: x(v), x2: x(v), y1: 0, y2: H - 22, stroke: v ? css("--grid") : css("--axis") }));
+    svg.append(svgEl("text", { x: x(v), y: H - 6, "text-anchor": "middle" }, `${v * 100}%`));
+  }
+  rows.forEach((r, i) => {
+    const y0 = i * band, groupTop = y0 + (band - (2 * barH + gap)) / 2;
+    svg.append(svgEl("text", { class: "lab", x: labelW - 10, y: groupTop + barH + 4, "text-anchor": "end" }, r.label));
+    const bars = series.map((s, si) => {
+      const share = r[s.key] / r.n, w = Math.max(share * iw, 2), by = groupTop + si * (barH + gap);
+      const rad = Math.min(4, w / 2);
+      const d = `M${labelW},${by}H${labelW + w - rad}Q${labelW + w},${by} ${labelW + w},${by + rad}` +
+                `V${by + barH - rad}Q${labelW + w},${by + barH} ${labelW + w - rad},${by + barH}H${labelW}Z`;
+      const bar = svgEl("path", { d, fill: s.color });
+      svg.append(bar);
+      svg.append(svgEl("text", { x: labelW + w + 6, y: by + barH - 1 }, `${r[s.key]}/${r.n}`));
+      return bar;
+    });
+    const hit = svgEl("rect", { class: "bar-hit", x: 0, y: y0, width: W, height: band, fill: "transparent", tabindex: 0,
+      "aria-label": `${r.label}: rules caught ${r.rules} of ${r.n}, machine learning caught ${r.ml} of ${r.n}` });
+    const show = () => {
+      bars.forEach(b => b.setAttribute("opacity", 0.8));
+      const sc = svg.getBoundingClientRect().width / W;
+      tip.show(r.label, series.map(s => ({ value: `${r[s.key]}/${r.n}`, label: s.name, color: s.color })),
+        x(1) * sc * 0.6, y0 * sc);
+    };
+    const hide = () => { bars.forEach(b => b.setAttribute("opacity", 1)); tip.hide(); };
+    hit.addEventListener("pointerenter", show); hit.addEventListener("focus", show);
+    hit.addEventListener("pointerleave", hide); hit.addEventListener("blur", hide);
+    svg.append(hit);
+  });
+  box.append(svg);
+
+  const leg = document.getElementById("compare-legend");
+  leg.replaceChildren();
+  for (const s of series) {
+    const item = el("span"); const key = el("i"); key.style.background = s.color;
+    item.append(key, document.createTextNode(s.name)); leg.append(item);
+  }
+}
+
+function renderMlFlags() {
+  const body = document.getElementById("ml-rows");
+  body.replaceChildren();
+  for (const f of DATA.ml.top_flags) {
+    const tr = el("tr");
+    const who = el("td"); who.append(el("div", { class: "mono" }, f.src_ip), el("div", { class: "muted" }, f.day));
+    tr.append(el("td", { class: "mono" }, f.score.toFixed(3)), el("td", {}, f.source === "auth" ? "SSH" : "Web"),
+      who, el("td", {}, f.reason.replaceAll("_", " ")),
+      el("td", { class: f.attacker ? "" : "verdict-no" }, f.attacker ? "Attacker" : "False alarm"));
+    body.append(tr);
+  }
+}
+
 // ---------- Theme toggle + render ----------
 document.getElementById("theme").addEventListener("click", () => {
   const root = document.documentElement;
@@ -373,7 +488,11 @@ document.getElementById("theme").addEventListener("click", () => {
   root.dataset.theme = dark ? "light" : "dark";
   drawCharts();
 });
-function drawCharts() { renderTimeline(); renderRules(); }
+function drawCharts() { renderTimeline(); renderRules(); if (DATA.ml) renderCompare(); }
+if (DATA.ml) {
+  document.getElementById("ml-section").hidden = false;
+  renderMlTiles(); renderMlFlags();
+}
 renderTiles(); renderFilters(); renderTable(); drawCharts();
 let resizeTimer;
 addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawCharts, 120); });

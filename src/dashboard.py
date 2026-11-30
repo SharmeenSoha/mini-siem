@@ -20,6 +20,16 @@ from pathlib import Path
 
 from evaluate import alert_ips, score
 
+ATTACK_NAMES = {
+    "ssh_brute_force": "SSH brute force", "ssh_password_spray": "Password spraying",
+    "ssh_user_enumeration": "Username enumeration", "web_sqli": "SQL injection",
+    "web_xss": "Cross-site scripting", "web_path_traversal": "Path traversal",
+    "web_scan": "Web scanning", "web_login_brute_force": "Web login brute force",
+    "ssh_low_and_slow": "Low-and-slow brute force", "ssh_distributed_brute_force": "Botnet brute force",
+    "web_sqli_obfuscated": "Obfuscated SQL injection", "web_xss_obfuscated": "Obfuscated XSS",
+    "web_stealth_scan": "Stealth scan",
+}
+
 SEVERITIES = ["critical", "high", "medium", "low"]
 
 
@@ -79,6 +89,34 @@ def collect(conn):
         "rules": rules,
         "timeline": timeline,
         "alerts": alerts,
+        "ml": collect_ml(conn, alerts, labels),
+    }
+
+
+def collect_ml(conn, alerts, labels):
+    """ML results, if ml_detect.py has been run on this database. Otherwise None."""
+    try:
+        results = [dict(r) for r in conn.execute("SELECT * FROM ml_scores")]
+    except sqlite3.OperationalError:
+        return None
+    from ml_detect import comparison, ml_catches   # needs scikit-learn, so only imported here
+    per_type, flags, false_flags = comparison(alerts, labels, results)
+    false_keys = {(f["source"], f["src_ip"], f["day"]) for f in false_flags}
+    top = sorted(flags, key=lambda r: -r["score"])
+    # Show the most unusual flags, plus the top few false alarms so viewers see both
+    shown = top[:5] + [f for f in top if (f["source"], f["src_ip"], f["day"]) in false_keys][:3]
+    seen, rows = set(), []
+    for f in shown:
+        k = (f["source"], f["src_ip"], f["day"])
+        if k not in seen:
+            seen.add(k)
+            rows.append({**f, "attacker": k not in false_keys})
+    totals = {k: sum(t[k] for t in per_type.values()) for k in ("n", "rules", "ml", "either")}
+    return {
+        "by_type": [{"label": ATTACK_NAMES.get(a, a), **t} for a, t in per_type.items()],
+        "totals": totals,
+        "flags": len(flags), "false_flags": len(false_flags),
+        "top_flags": sorted(rows, key=lambda r: -r["score"]),
     }
 
 
@@ -103,6 +141,8 @@ def main():
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(html, encoding="utf-8")
     print(f"Dashboard written to {args.out.resolve()}")
+    if data["ml"] is None:
+        print("(No ML results found, so the ML section is hidden. Run src/ml_detect.py first to include it.)")
     print("Open it in your browser (double-click the file).")
 
 

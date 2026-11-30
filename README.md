@@ -1,8 +1,8 @@
 # mini-siem
 
-A lightweight Security Information and Event Management (SIEM) pipeline in Python. It ingests SSH and web server logs, stores them in SQL, detects common attacks with rules mapped to MITRE ATT&CK, and reports alerts on a dashboard.
+A lightweight Security Information and Event Management (SIEM) pipeline in Python. It ingests SSH and web server logs, stores them in SQL, detects attacks with rules mapped to MITRE ATT&CK, compares those rules against an unsupervised ML anomaly detector, and reports alerts on a dashboard.
 
-> **Status:** in progress. Steps 1–7 of 8 are done: log generation, parsing, SQL storage, detection rules, alerting, dashboard, evasion testing.
+> **Status:** in progress. All 8 planned steps are done: log generation, parsing, SQL storage, detection rules, alerting, dashboard, evasion testing and ML anomaly detection.
 
 ## Why
 
@@ -11,8 +11,9 @@ SOC analysts spend most of their time turning raw logs into decisions: is this t
 ## How it works
 
 ```
- log sources ──► parser ──► SQLite ──► detection rules ──► alerts ──► dashboard
- (auth, web)                            (ATT&CK-mapped)    (severity)
+ log sources ──► parser ──► SQLite ──┬─► detection rules ──► alerts ──► dashboard
+ (auth, web)                          │   (ATT&CK-mapped)    (severity)
+                                      └─► ML anomaly detector (Isolation Forest)
 ```
 
 ## Data
@@ -62,12 +63,20 @@ python src/parse_logs.py                          # 2. load them into data/siem.
 python src/query.py --file queries/investigate.sql  # 3. run investigation queries
 python src/detect.py                              # 4. run detection rules, raise alerts
 python src/evaluate.py                            # 5. score alerts against ground truth
-python src/dashboard.py                           # 6. build the dashboard -> docs/index.html
+
+# Machine learning (needs: pip install -r requirements.txt)
+python src/generate_logs.py --days 7 --seed 1 --baseline --out data/train   # clean training data
+python src/parse_logs.py --data data/train
+python src/ml_detect.py                           # 6. train on data/train, test on data/
+
+python src/dashboard.py                           # 7. build the dashboard -> docs/index.html
 ```
+
+Run `ml_detect.py` before `dashboard.py` to include the ML comparison; without it, the dashboard skips that section.
 
 Generator options: `--days` (length of log period), `--seed` (repeatable output), `--start YYYY-MM-DD`, `--out` (folder).
 
-No third-party packages are needed so far; everything uses the Python standard library.
+Steps 1–6 use only the Python standard library. The ML step needs scikit-learn and NumPy (`requirements.txt`).
 
 ## Database
 
@@ -119,6 +128,7 @@ Alerts are sorted by severity and saved to the `alerts` table and `data/alerts.c
 - Summary tiles: alerts by severity, recall and precision
 - Hourly activity chart: failed SSH logins and web 4xx errors, with hover readout
 - Alerts per detection rule
+- Rules vs machine learning: detection rate per attack type, ML precision, and the ML's most unusual flags with explanations (including false alarms)
 - Searchable alert table, filterable by severity
 - Light and dark mode
 
@@ -144,7 +154,42 @@ Precision stayed at 100% (no false alarms) in every run.
 
 **A bug found by testing.** In one dataset (seed 7) a botnet attack went undetected. A separate, loud brute force hit the same account at the same time, and the first version of SSH-006 required *every* IP to be quiet, so one loud attacker hid the whole botnet. Attackers use this deliberately as a decoy. The fix: SSH-006 now counts only the quiet IPs, since the loud one already raises its own SSH-001 alert.
 
-### Limitations
+## Machine learning: anomaly detection
+
+The rules work because they were written by someone who knew what each attack looks like. `src/ml_detect.py` tests the opposite approach: a model that is **never shown an attack**, learns what normal activity looks like, and flags whatever doesn't fit.
+
+**Method**
+- **Unit of analysis:** one IP's activity on one day ("IP-day"). Separate models for SSH and web traffic.
+- **Features** (counts are log-scaled):
+  - SSH: failures, successes, non-existent usernames, accounts tried, failure ratio, events per active hour, median time between events, share of activity at night
+  - Web: requests, error ratio, 404s, 401s, distinct paths, POSTs, longest query string, count of special characters (`' < > ;`, `%xx`, `../`, `/*`), share of static-asset requests, browser user agent share, median gap, night share
+- **Model:** scikit-learn `IsolationForest` (300 trees). Anomalies are isolated in fewer random splits than normal points.
+- **Training data:** 7 days of attack-free traffic (`--baseline`), a different random seed from every test set, so the model is never tested on data it learned from.
+- **Alarm threshold:** set so a chosen percentage of normal training IP-days would score above it (default 2%).
+- **Explanations:** each flag lists the features furthest from normal, e.g. `posts high, error_ratio high, asset_share low`.
+
+**Results** on 5 test datasets (7 days each, `--hard`, 435 attacks):
+
+| Detector | Attacks caught | Evasive attacks caught | Precision |
+|----------|----------------|------------------------|-----------|
+| Original rules (10) | 79–82% | ~25% | 100% |
+| Improved rules (13 + normalisation) | 100% | 100% | 100% |
+| ML, threshold 5% | 99.5% | – | 66% |
+| ML, threshold 2% (default) | 97% | 114/115 = 99% | 79% |
+| ML, threshold 1% | 95% | – | 88% |
+| ML, threshold 0.5% | 90% | – | 93% |
+
+ML precision is measured per flagged IP-day; rule precision per alert.
+
+**What this shows**
+- **ML caught what the original rules missed.** It flagged 99% of the evasive attacks (botnets, low-and-slow, obfuscated payloads, stealth scans) without a single rule written for them. Botnet IPs stand out because they fail and never succeed, a combination normal staff never produce.
+- **The price is false alarms.** Every threshold trades missed attacks against false alarms. At the default, roughly 1 in 5 ML flags is a normal user who did something unusual, such as browsing late at night or hitting several broken links.
+- **ML is weak where content matters more than behaviour.** Path traversal was caught only 24/35 times at the default threshold: a handful of short requests looks like ordinary browsing, and the model's features only roughly capture the content.
+- **Training data has to be clean.** The first version trained on attack-heavy data and caught only 20/39 attacks, missing every brute force. Botnet traffic made "many failed logins" look normal. Isolation Forests assume attacks are rare, so the fix was a clean baseline period, which is also how anomaly detection is deployed in practice.
+
+**Conclusion:** the two approaches complement each other. Rules are precise and explainable for known attacks. ML is a safety net for attacks nobody has written a rule for yet, and its alerts suit a lower-priority "investigate" queue rather than paging someone.
+
+## Limitations
 
 The attacks and the rules were designed by the same person, so these scores show that the rules work as intended, not that they would score the same on real traffic. Known gaps:
 
@@ -152,7 +197,7 @@ The attacks and the rules were designed by the same person, so these scores show
 - **Signatures are an arms race.** Normalisation handles common encodings, but new payload styles need new patterns.
 - **No context.** The rules don't know which IPs are trusted, what time staff usually work, or which accounts matter most.
 
-The ML step in the roadmap tests whether an anomaly detector that learns "normal" can catch what fixed thresholds miss.
+The ML section above tests whether an anomaly detector that learns "normal" can catch what fixed thresholds miss. It also has synthetic-data limits: for example, staff here only work office hours, which makes `night_share` a cleaner signal than it would be in reality.
 
 ## Roadmap
 
@@ -162,7 +207,7 @@ The ML step in the roadmap tests whether an anomaly detector that learns "normal
 - [x] Detection rules mapped to MITRE ATT&CK
 - [x] Alerting with severity scoring
 - [x] Dashboard
-- [ ] ML anomaly detection compared against rule-based detections
+- [x] ML anomaly detection compared against rule-based detections
 - [x] Evaluation against ground truth (precision / recall)
 - [x] Evasive attacks (low-and-slow, botnet, obfuscation, stealth scanning) and improved rules
 

@@ -1,0 +1,3 @@
+# Only needed for src/ml_detect.py. Everything else uses the Python standard library.
+scikit-learn>=1.7.2
+numpy>=2.3
