@@ -148,7 +148,7 @@ The original rules missed every low-and-slow attack, botnet, stealth scan and ob
 
 ## Machine learning: anomaly detection
 
-The rules work because they were written by someone who knew what each attack looks like. `src/ml_detect.py` tests the opposite approach: a model that is **never shown an attack**, learns what normal activity looks like, and flags whatever doesn't fit.
+The rules work because they were written with knowledge of what each attack looks like. `src/ml_detect.py` tests the opposite approach: a model that is **never shown an attack**, learns what normal activity looks like, and flags whatever doesn't fit.
 
 **Method**
 - **Unit of analysis:** one IP's activity on one day ("IP-day"). Separate models for SSH and web traffic.
@@ -215,7 +215,7 @@ The screenshot at the top of this README shows the full page.
 
 ## Limitations
 
-The attacks and the rules were designed by the same person, so these scores show that the rules work as intended, not that they would score the same on real traffic. Known gaps:
+Because the attacks and the detection rules were designed together, these scores show that the rules work as intended, not that they would score the same on real traffic. Known gaps:
 
 - **Thresholds can be learned.** An attacker who stays under 15 guesses per IP per day, or uses more than 5 guesses per botnet IP, avoids SSH-005 and SSH-006 respectively.
 - **Signatures are an arms race.** Normalisation handles common encodings, but new payload styles need new patterns.
